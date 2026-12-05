@@ -1,0 +1,33 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal">
+  <Bundle Name="AnyHide" Manufacturer="AnyHide contributors" Version="$(var.Version)"
+          UpgradeCode="D41AFBF8-70A3-4775-B5B6-2FFEC004D9BE" IconSourceFile="Desktop/AnyHide.ico">
+    <BootstrapperApplication>
+      <bal:WixStandardBootstrapperApplication Theme="hyperlinkSidebarLicense"
+          ThemeFile="Installer/Theme.xml" LogoFile="Installer/Artwork/Setup-Header.png"
+          LogoSideFile="Installer/Artwork/Setup-Side.png" LicenseUrl="" ShowVersion="yes"
+          LaunchTarget="[InstallFolder]\AnyHide.exe" LaunchWorkingFolder="[InstallFolder]"/>
+      <Payload SourceFile="Desktop/AnyHide.ico" Name="AnyHide.ico"/>
+      <Payload SourceFile="$(var.FinishActions)" Name="FinishActions.dll" bal:BAFunctions="yes"/>
+      <Payload SourceFile="Desktop/Assets/hx-00.png" Name="hx-00.png"/>
+      <Payload SourceFile="Desktop/Assets/hx-02.png" Name="hx-02.png"/>
+      <Payload SourceFile="Desktop/Assets/hx-04.png" Name="hx-04.png"/>
+      <Payload SourceFile="Desktop/Assets/hx-06.png" Name="hx-06.png"/>
+      <Payload SourceFile="Desktop/Assets/hx-08.png" Name="hx-08.png"/>
+      <Payload SourceFile="Desktop/Assets/hx-10.png" Name="hx-10.png"/>
+      <Payload SourceFile="Desktop/Assets/hx-12.png" Name="hx-12.png"/>
+      <Payload SourceFile="Desktop/Assets/hx-14.png" Name="hx-14.png"/>
+      <Payload SourceFile="Desktop/Assets/hx-16.png" Name="hx-16.png"/>
+    </BootstrapperApplication>
+    <Variable Name="InstallFolder" Type="formatted" Value="[ProgramFiles64Folder]AnyHide"
+              Persisted="yes" bal:Overridable="yes"/>
+    <Variable Name="DesktopShortcut" Type="numeric" Value="1"
+              Persisted="yes" bal:Overridable="yes"/>
+    <Variable Name="LaunchAfterInstall" Type="numeric" Value="1"/>
+    <Chain>
+      <MsiPackage Id="AnyHideDesktop" SourceFile="$(var.MsiPath)" Compressed="yes" Vital="yes" Visible="no">
+        <MsiProperty Name="INSTALLFOLDER" Value="[InstallFolder]"/>
+        <MsiProperty Name="DESKTOP_SHORTCUT" Value="[DesktopShortcut]"/>
+      </MsiPackage>
+    </Chain>
+  </Bundle>
+</Wix>

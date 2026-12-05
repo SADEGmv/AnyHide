@@ -1,0 +1,14 @@
+name: Feature request
+description: Suggest an improvement to AnyHide.
+body:
+  - type: textarea
+    id: use-case
+    attributes:
+      label: What are you trying to do?
+      description: Describe your workflow and the problem you run into.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What should AnyHide do?

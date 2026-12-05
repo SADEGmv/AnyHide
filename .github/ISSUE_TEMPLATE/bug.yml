@@ -1,0 +1,26 @@
+name: Bug report
+description: Report a problem with AnyHide.
+body:
+  - type: markdown
+    attributes:
+      value: Use synthetic examples only. Keep real passwords, private archives and personal file paths out of public issues.
+  - type: input
+    id: version
+    attributes:
+      label: AnyHide and Windows versions
+      placeholder: AnyHide 0.3.4, Windows 11 x64
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the exact steps and a synthetic example when relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true

@@ -1,0 +1,278 @@
+using System.Security.Cryptography;
+using System.Runtime.InteropServices;
+using System.ComponentModel;
+using TinkStreamingAead;
+
+namespace AnyHide.Core;
+
+public sealed record Status(string Phase, long Done, long Total);
+public sealed record Result(string Output, IReadOnlyList<string> RemovalReport);
+public static class Archive
+{
+    const byte Folder = 1, FileEntry = 2, End = 0;
+    const int BufferSize = 128 * 1024;
+
+    [DllImport("kernel32", EntryPoint = "MoveFileExW", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool MoveFileEx(string from, string to, uint flags);
+
+    static void PublishFile(string temporary, string final)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            // MOVEFILE_WRITE_THROUGH, without REPLACE_EXISTING.
+            if (!MoveFileEx(temporary, final, 8))
+                throw new IOException("Could not publish the archive.", new Win32Exception());
+        }
+        else File.Move(temporary, final);
+    }
+
+    public static void ValidateSelection(IEnumerable<string> inputs, CancellationToken token = default) =>
+        PathRules.Collect(inputs, null, token);
+
+    public static Result Create(IEnumerable<string> inputs, string destination, string password, bool remove = false,
+        IProgress<Status>? progress = null, CancellationToken token = default)
+    {
+        if (!ArchivePolicy.AcceptsPassword(password))
+            throw new ArgumentException("Use at least 10 characters including A–Z, a–z, a digit and a symbol.", nameof(password));
+        string final = Path.GetFullPath(destination);
+        string parent = Path.GetDirectoryName(final)!;
+        PathRules.NoLinks(parent);
+        if (File.Exists(final) || Directory.Exists(final)) throw new IOException("Destination already exists.");
+        if (remove && !OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Verified removal requires Windows.");
+        var entries = PathRules.Collect(inputs, final, token);
+        long total = entries.Sum(e => e.Length);
+        long used = checked(1 + entries.Sum(e => 5L + PathRules.Utf8.GetByteCount(e.Name) + (e.Directory ? 0 : 8 + e.Length)));
+        long padding = ArchivePolicy.PaddedLength(used) - used;
+        string temp = Path.Combine(parent, ".anyhide-" + Guid.NewGuid().ToString("N") + ".part");
+        var file = new FileStream(temp, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+        try
+        {
+            using (file)
+            {
+                var (header, key) = Envelope.Write(file, password);
+                try
+                {
+                    using var cipher = Aes256GcmHkdf1MB.CreateEncryptStream(key, new BorrowedStream(file), header);
+                    using var writer = new BinaryWriter(cipher, PathRules.Utf8, true);
+                    long done = 0;
+                    var buffer = new byte[BufferSize];
+                    try
+                    {
+                        foreach (var e in entries)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            writer.Write(e.Directory ? Folder : FileEntry);
+                            var name = PathRules.Utf8.GetBytes(e.Name);
+                            writer.Write(name.Length); writer.Write(name);
+                            if (e.Directory) continue;
+                            PathRules.NoLinks(e.Path);
+                            using var source = File.Open(e.Path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                            if (source.Length != e.Length) throw new IOException("Source changed during encryption.");
+                            if (remove) e.Identity = VerifiedRemoval.Identify(source.SafeFileHandle);
+                            writer.Write(e.Length);
+                            e.Digest = Copy(source, cipher, e.Length, buffer, token, n =>
+                                progress?.Report(new("Encrypting", done += n, total)));
+                        }
+                        writer.Write(End);
+                        Array.Clear(buffer);
+                        for (long left = padding; left > 0; left -= buffer.Length)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            cipher.Write(buffer, 0, (int)Math.Min(left, buffer.Length));
+                        }
+                    }
+                    finally { CryptographicOperations.ZeroMemory(buffer); }
+                }
+                finally { CryptographicOperations.ZeroMemory(key); }
+                file.Flush(true);
+                file.Position = 0;
+                ReadArchive(file, password, entries, progress, token);
+            }
+            token.ThrowIfCancellationRequested();
+            PublishFile(temp, final);
+        }
+        catch
+        {
+            File.Delete(temp);
+            throw;
+        }
+        if (!remove) return new(final, []);
+
+        var sources = entries.Where(entry => !entry.Directory).DistinctBy(entry => entry.Identity).ToArray();
+        using var pinned = File.Open(final, FileMode.Open, FileAccess.Read, FileShare.Read);
+        try
+        {
+            // Confirm the file at the final path before authorizing any deletion.
+            ReadArchive(pinned, password, entries, progress, token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return new(final, sources.Select(entry => "Kept (cancelled): " + entry.Path).ToArray());
+        }
+
+        var reports = new List<string>();
+        foreach (var entry in sources)
+        {
+            if (token.IsCancellationRequested) { reports.Add("Kept (cancelled): " + entry.Path); continue; }
+            try { VerifiedRemoval.Delete(entry, token); reports.Add("Deleted: " + entry.Path); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or OperationCanceledException)
+            { reports.Add("Kept: " + entry.Path + " — " + ex.Message); }
+        }
+        return new(final, reports);
+    }
+
+    public static bool Recognizes(string path)
+    {
+        Span<byte> header = stackalloc byte[Envelope.Size];
+        using var file = File.OpenRead(path);
+        int read = file.ReadAtLeast(header, header.Length, throwOnEndOfStream: false);
+        return Envelope.Matches(header[..read]);
+    }
+
+    public static void Verify(string archive, string password, IProgress<Status>? progress = null, CancellationToken token = default)
+    {
+        using var file = File.OpenRead(archive);
+        ReadArchive(file, password, null, progress, token);
+    }
+
+    public static string Restore(string archive, string destination, string password, IProgress<Status>? progress = null, CancellationToken token = default)
+    {
+        string final = Path.GetFullPath(destination);
+        if (File.Exists(final) || Directory.Exists(final)) throw new IOException("Choose a new recovery folder.");
+        using var file = File.OpenRead(archive);
+        var (header, key) = Envelope.Read(file, password);
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            var (stage, lease) = Recovery.Begin(Path.GetDirectoryName(final)!);
+            string record = lease.Name;
+            bool finished = false;
+            try
+            {
+                ReadPayload(file, file.Length, header, key, stage, null, progress, token);
+                token.ThrowIfCancellationRequested();
+                Directory.Move(stage, final);
+                finished = true;
+            }
+            catch (Exception failure)
+            {
+                try
+                {
+                    PathRules.NoLinks(stage);
+                    Directory.Delete(stage, true);
+                    finished = true;
+                }
+                catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException)
+                {
+                    throw new IOException(
+                        failure.Message + " Temporary recovery data could not be removed. Use Clean interrupted restores.",
+                        new AggregateException(failure, cleanup));
+                }
+                throw;
+            }
+            finally
+            {
+                lease.Dispose();
+                if (finished) Recovery.Forget(record);
+            }
+        }
+        finally { CryptographicOperations.ZeroMemory(key); }
+        return final;
+    }
+
+    internal static void ReadArchive(Stream file, string password, List<Entry>? expected,
+        IProgress<Status>? progress, CancellationToken token, long? streamLength = null)
+    {
+        var (header, key) = Envelope.Read(file, password);
+        try { ReadPayload(file, streamLength ?? file.Length, header, key, null, expected, progress, token); }
+        finally { CryptographicOperations.ZeroMemory(key); }
+    }
+
+    static void ReadPayload(Stream file, long streamLength, byte[] header, byte[] key, string? stage, List<Entry>? expected,
+        IProgress<Status>? progress, CancellationToken token)
+    {
+        var buffer = new byte[BufferSize];
+        try
+        {
+            using var plain = Aes256GcmHkdf1MB.CreateDecryptStream(key, new BorrowedStream(file), header);
+            using var reader = new BinaryReader(plain, PathRules.Utf8, true);
+            var known = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            long used = 1; // End marker.
+            int bytes = 0;
+            while (true)
+            {
+                token.ThrowIfCancellationRequested();
+                byte kind = reader.ReadByte();
+                if (kind == End) break;
+                if (kind is not (Folder or FileEntry) || known.Count >= PathRules.MaxEntries) throw Bad();
+                int length = reader.ReadInt32();
+                if (length is <= 0 or > PathRules.MaxNameBytes || (bytes += length) > PathRules.MaxNamesTotal) throw Bad();
+                used = checked(used + 5 + length);
+                var nameBytes = reader.ReadBytes(length);
+                if (nameBytes.Length != length) throw Bad();
+                string name = PathRules.Utf8.GetString(nameBytes);
+                PathRules.Validate(name);
+                int slash = name.LastIndexOf('/');
+                if (slash >= 0 && !known.GetValueOrDefault(name[..slash])) throw Bad();
+                int index = known.Count;
+                if (!known.TryAdd(name, kind == Folder)) throw Bad();
+                Entry? match = expected == null ? null : index < expected.Count ? expected[index] : throw Bad();
+                if (match != null && (match.Name != name || match.Directory != (kind == Folder))) throw Bad();
+                string? target = stage == null ? null : Path.Combine(stage, name.Replace('/', Path.DirectorySeparatorChar));
+                if (target != null) PathRules.NoLinks(Path.GetDirectoryName(target)!);
+                if (kind == Folder) { if (target != null) Directory.CreateDirectory(target); continue; }
+                long size = reader.ReadInt64();
+                if (size < 0 || size > ArchivePolicy.FormatFileLimit || size > streamLength || (match != null && size != match.Length)) throw Bad();
+                used = checked(used + 8 + size);
+                if (used > ArchivePolicy.MaxPayload) throw Bad();
+                using var output = target == null ? null : new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                byte[] hash = Copy(plain, output ?? Stream.Null, size, buffer, token, _ =>
+                    progress?.Report(new(stage == null ? "Verifying" : "Restoring", file.Position, streamLength)));
+                output?.Flush(true);
+                if (match != null && !hash.SequenceEqual(match.Digest!)) throw Bad();
+            }
+            if (known.Count == 0 || (expected != null && known.Count != expected.Count)) throw Bad();
+            for (long left = ArchivePolicy.PaddedLength(used) - used; left > 0; left -= buffer.Length)
+            {
+                token.ThrowIfCancellationRequested();
+                int count = (int)Math.Min(left, buffer.Length);
+                plain.ReadExactly(buffer.AsSpan(0, count));
+                if (buffer.AsSpan(0, count).ContainsAnyExcept((byte)0)) throw Bad();
+            }
+            if (plain.ReadByte() != -1) throw Bad();
+        }
+        finally { CryptographicOperations.ZeroMemory(buffer); }
+    }
+
+    static InvalidDataException Bad() => new("Invalid or incomplete archive.");
+    static byte[] Copy(Stream input, Stream output, long remaining, byte[] buffer, CancellationToken token, Action<int> advance)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        while (remaining > 0)
+        {
+            token.ThrowIfCancellationRequested();
+            int n = input.Read(buffer, 0, (int)Math.Min(buffer.Length, remaining));
+            if (n == 0) throw new EndOfStreamException();
+            output.Write(buffer, 0, n);
+            hash.AppendData(buffer, 0, n);
+            remaining -= n;
+            advance(n);
+        }
+        return hash.GetHashAndReset();
+    }
+
+    // The crypto stream owns its wrapper. The caller retains the file for flush/verification.
+    sealed class BorrowedStream(Stream file) : Stream
+    {
+        public override bool CanRead => file.CanRead;
+        public override bool CanSeek => false;
+        public override bool CanWrite => file.CanWrite;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() => file.Flush();
+        public override int Read(byte[] buffer, int offset, int count) => file.Read(buffer,offset,count);
+        public override void Write(byte[] buffer,int offset,int count) => file.Write(buffer,offset,count);
+        public override long Seek(long offset,SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+    }
+}
