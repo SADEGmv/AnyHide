@@ -18,10 +18,12 @@ try {
     Checked { python Installer/package.py $publish "$out/package.wxs" --version $Version }
     Checked { dotnet tool run wix extension add WixToolset.UI.wixext/5.0.2 }
     Checked { dotnet tool run wix extension add WixToolset.Bal.wixext/5.0.2 }
+    # The Bal NuGet package ships a differently named extension assembly.
+    $balExtension = Join-Path $root '.wix/extensions/WixToolset.Bal.wixext/5.0.2/wixext5/WixToolset.BootstrapperApplications.wixext.dll'
     $setup = "$out/AnyHide-$Version-Setup-x64.exe"
     $msi = "$out/AnyHide-$Version-x64.msi"
     Checked { dotnet tool run wix build "$out/package.wxs" -arch x64 -ext WixToolset.UI.wixext/5.0.2 -o $msi }
-    Checked { dotnet tool run wix build Installer/Bundle.wxs -arch x64 -d "Version=$Version" -d "MsiPath=$msi" -d "FinishActions=$out/FinishActions.dll" -ext WixToolset.Bal.wixext/5.0.2 -o $setup }
+    Checked { dotnet tool run wix build Installer/Bundle.wxs -arch x64 -d "Version=$Version" -d "MsiPath=$msi" -d "FinishActions=$out/FinishActions.dll" -ext $balExtension -o $setup }
     foreach ($file in $msi,$setup) {
         $sha = (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
         "$sha  $(Split-Path $file -Leaf)" | Out-File "$file.sha256" -Encoding ascii
