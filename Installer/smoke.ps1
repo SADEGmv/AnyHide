@@ -1,7 +1,12 @@
 param([Parameter(Mandatory)][string]$Setup, [Parameter(Mandatory)][string]$PreviousMsi)
 $ErrorActionPreference='Stop'
 function Run-Installer($file,$arguments) {
-    $result=Start-Process $file -ArgumentList $arguments -Wait -PassThru
+    Write-Host "Running $(Split-Path -Leaf $file) $arguments"
+    $result=Start-Process $file -ArgumentList $arguments -PassThru
+    if (!$result.WaitForExit(120000)) {
+        $result.Kill($true)
+        throw "$file did not exit within 120 seconds."
+    }
     if ($result.ExitCode -notin 0,3010) { throw "$file exited with $($result.ExitCode)" }
 }
 $setupPath=(Resolve-Path $Setup).Path
