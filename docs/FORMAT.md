@@ -1,4 +1,6 @@
-# AnyHide archive v2
+# AnyHide Anyxh archive format v2
+
+To restore the contents of a received archive, see [how to open an Anyxh file](OPEN-ANYXH-FILE.md).
 
 The external extension is `.Anyxh`. The unencrypted, fixed-size 84-byte envelope selects one suite. The reader rejects unknown suites before allocating KDF memory.
 

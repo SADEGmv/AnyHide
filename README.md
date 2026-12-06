@@ -1,41 +1,71 @@
 <p align="center">
-  <img src="Installer/Artwork/Setup-Header.png" width="88" height="88" alt="AnyHide logo">
+  <img src="Installer/Artwork/Setup-Header.png" width="100" height="100" alt="AnyHide logo">
 </p>
 
-<h1 align="center">AnyHide</h1>
+<h1 align="center">AnyHide — Offline File and Folder Encryption for Windows</h1>
 
-<p align="center"><strong>Offline file and folder encryption for Windows.</strong></p>
+<p align="center">Create password-protected <code>.Anyxh</code> archives, verify them, and restore your files locally.</p>
 
 <p align="center">
-  <a href="https://github.com/SADEGmv/AnyHide/releases/latest">Download for Windows x64</a> ·
-  <a href="docs/THREAT-MODEL.md">Security and limitations</a> ·
-  <a href="#build-and-test">Build from source</a>
+  <strong><a href="https://github.com/SADEGmv/AnyHide/releases/latest">Download for Windows x64</a></strong> ·
+  <a href="#how-to-open-an-anyxh-file">Open an Anyxh file</a> ·
+  <a href="#documentation">Documentation</a>
 </p>
 
-AnyHide turns local files and folders into password-protected `.Anyxh` archives. Verify an archive before you rely on it, or restore its contents into a new folder. The app works offline and supports English and Persian.
+AnyHide by **SADEGmv** is an open-source Windows desktop app for encrypting files and folders offline. Use it to protect a copy of your files before storing or sharing it. The app supports English and Persian.
 
-| What you can do | What to expect |
+| Encrypt | Verify | Restore |
+| :---: | :---: | :---: |
+| <img src="Desktop/Assets/AnyHide-Encrypt.png" width="64" alt=""> | <img src="Desktop/Assets/AnyHide-Verify.png" width="64" alt=""> | <img src="Desktop/Assets/AnyHide-Restore.png" width="64" alt=""> |
+| Turn files and folders into a password-protected `.Anyxh` archive. | Check the entire archive with its password before relying on it, without extracting files. | Recover the contents into a new folder. Existing recovery folders are preserved. |
+
+## How to open an Anyxh file
+
+An **Anyxh file** (`.Anyxh`) is an encrypted AnyHide archive. To open one, you need **AnyHide for Windows x64** and the **archive password**. You can restore the files offline.
+
+1. Download and run the [latest Windows installer](https://github.com/SADEGmv/AnyHide/releases/latest). Choose the EXE setup asset under **Assets**.
+2. Double-click the `.Anyxh` file after installing, or open AnyHide, select **Restore**, and choose the archive.
+3. Enter the password, choose a destination, and select **Restore**. Your files will be written into a new `<archive>-restored` folder.
+
+> [!IMPORTANT]
+> Ask the sender for the archive password if you don't have it. AnyHide cannot reset or recover a lost archive password.
+
+[Open an Anyxh file · troubleshooting and فارسی](docs/OPEN-ANYXH-FILE.md)
+
+## Install and get started
+
+Download the EXE from [GitHub Releases](https://github.com/SADEGmv/AnyHide/releases/latest). It includes the desktop runtime and requires administrator approval. Release assets include SHA-256 checksums. The MSI is also available for managed deployment.
+
+> [!NOTE]
+> The current installer is unsigned, so Windows may show a SmartScreen or unrecognized-publisher warning. Download from the release page above and check the matching SHA-256 checksum before running it.
+
+1. Open **Encrypt** and add files or folders.
+2. Create and confirm a password, then choose a destination outside the selected source folders.
+3. Run **Encrypt**. To check the result, select **Verify**, open the new archive, and enter the same password.
+
+Keep a separate backup of important files. See the [usage guide](docs/USAGE.md) before enabling optional deletion of originals.
+
+## What AnyHide supports
+
+| | Details |
 | --- | --- |
-| **Encrypt** | Add files or folders and protect them with a password. Folder archives retain relative paths and empty folders. |
-| **Verify** | Check the integrity of an entire archive without extracting its contents. |
-| **Restore** | Recover files into a new folder. AnyHide stops if the recovery folder already exists. |
+| Platform | Windows x64 desktop application, with English and Persian interfaces |
+| File format | Password-protected `.Anyxh` archives. The current release uses format v2. |
+| File size | Up to 20 GB (decimal) per input file when creating an archive |
+| Folder contents | Regular files, relative paths and empty folders |
+| Verification | Full authenticated verification without extracting files |
+| Encryption | Argon2id for password-based key derivation and AES-256-GCM-based authenticated streaming. See the format spec for details. |
 
-Keep a separate backup of important files. A lost archive password cannot be reset. Review [the protection and limits](#protection-and-limits) before enabling optional deletion of originals.
+## Documentation
 
-## Install and use
-
-Download the **`Setup-x64.exe`** asset from [Releases](https://github.com/SADEGmv/AnyHide/releases). The installer includes the desktop runtime and requires administrator approval. Release assets include SHA-256 checksums. The installer is unsigned, so Windows may show an unrecognized-publisher warning.
-
-Use **Change** to choose an installation folder and select the desktop shortcut if you want one. Launch AnyHide from Start or the final setup screen. Once the file association is installed, opening a `.Anyxh` archive takes you to the password form in Restore.
-
-1. Choose **Encrypt**, drop your files or folders, and enter a password of at least ten characters with uppercase and lowercase English letters, an ASCII digit and a symbol, then confirm it. Choose a destination outside the selected source folders. Existing output files are preserved.
-2. Select **Create a separate archive for each selected file** for independent outputs when selecting multiple regular files. Folder archives retain relative paths and empty directories. Clear the output-name checkbox for a random suggested name.
-3. Choose **Verify** to authenticate the entire package without extracting plaintext. Choose **Restore** to write into a fresh `<archive>-restored` folder under the destination. An existing recovery folder causes the operation to stop.
-4. **Delete original files after full verification** applies only to the current operation, requires confirmation, and bypasses the Recycle Bin. AnyHide verifies the staged archive against the source names, lengths and file digests before publishing it. When removal is selected, the application verifies the published archive and keeps it open while it checks and removes each eligible source. The result lists deleted and retained files. Directories remain. In separate-output mode each successfully completed archive is independent.
-
-If the process ends during recovery, reconnect the destination drive and use **Clean interrupted restores**. In the event of power loss, the partially recovered workspace may contain readable data. A crash during encryption may leave an encrypted `.part` file beside the requested destination.
-
-Version 0.3.4 writes and reads format v2. Each source file can be up to 20 GB (decimal). The encrypted payload is padded into size ranges. Archives from the earlier test format require their original application.
+| Guide | What it covers |
+| --- | --- |
+| [Open an Anyxh file](docs/OPEN-ANYXH-FILE.md) | Restore a received file, troubleshoot opening problems, or read the Persian quick guide |
+| [Usage guide](docs/USAGE.md) | Installation, encryption options, verification, restore and interrupted operations |
+| [Threat model](docs/THREAT-MODEL.md) | What AnyHide protects and the limits of local encryption and deletion |
+| [Anyxh format specification](docs/FORMAT.md) | Archive layout, cryptographic parameters and versioning |
+| [Verification notes](docs/VERIFICATION.md) | Test results, test fixtures and historical release checks |
+| [Changelog](CHANGELOG.md) | User-facing changes by version |
 
 ## Project
 
@@ -46,7 +76,7 @@ Version 0.3.4 writes and reads format v2. Each source file can be up to 20 GB (d
 
 ## Build and test
 
-On x64 Windows install the SDK in `global.json`, Python 3 and PowerShell. From the repository root:
+On x64 Windows install the SDK in `global.json`, Python 3 and PowerShell. For the installer build, install Visual Studio or Visual Studio Build Tools with the MSVC x64 C++ tools. From the repository root:
 
 ```powershell
 dotnet restore Tests/AnyHide.Tests.csproj --locked-mode
