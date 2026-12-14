@@ -40,24 +40,36 @@ public static class Archive
     internal static Result CreateCore(IEnumerable<string> inputs, string destination, ArchivePassword password, bool remove,
         IProgress<Status>? progress, CancellationToken token, ArchiveKdfProfile profile = ArchiveKdfProfile.Standard)
     {
+        token.ThrowIfCancellationRequested();
         if (ArchivePolicy.CheckPassword(password) != PasswordVerdict.Accepted)
             throw new ArgumentException("Choose an uncommon passphrase of at least 15 characters.", nameof(password));
-        string final = Path.GetFullPath(destination);
-        string parent = Path.GetDirectoryName(final)!;
-        PathRules.NoLinks(parent);
-        if (File.Exists(final) || Directory.Exists(final)) throw new IOException("Destination already exists.");
+        string requested = Path.GetFullPath(destination);
+        PathRules.NoLinks(Path.GetDirectoryName(requested)!);
+        if (File.Exists(requested) || Directory.Exists(requested)) throw new IOException("Destination already exists.");
         if (remove && !OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Verified removal requires Windows.");
-        var entries = PathRules.Collect(inputs, final, token);
+        var entries = PathRules.Collect(inputs, requested, token);
+        string final = BindOutput(requested);
+        string parent = Path.GetDirectoryName(final)!;
         long total = entries.Sum(e => e.Length);
         long used = checked(1 + entries.Sum(e => 5L + PathRules.Utf8.GetByteCount(e.Name) + (e.Directory ? 0 : 8 + e.Length)));
         long padding = ArchivePolicy.PaddedLength(used) - used;
-        string temp = Path.Combine(parent, ".anyhide-" + Guid.NewGuid().ToString("N") + ".part");
+        string id = Guid.NewGuid().ToString("N");
+        string temp = Path.Combine(parent, Recovery.ArchiveName(id));
+        FileStream? lease = null;
+        FileIdentity? identity = null;
+        bool finished = false;
+        token.ThrowIfCancellationRequested();
         var file = new FileStream(temp, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
         try
         {
             using (file)
             {
-                var (header, key) = Envelope.Write(file, password, profile);
+                if (OperatingSystem.IsWindows() && RestoreDestination.IsVolumePath(temp))
+                {
+                    identity = VerifiedRemoval.Capture(file.SafeFileHandle).Identity;
+                    lease = Recovery.TrackArchive(id, temp, identity.Value);
+                }
+                var (header, key) = Envelope.Write(file, password, profile, token);
                 try
                 {
                     using var cipher = Aes256GcmHkdf1MB.CreateEncryptStream(key, new BorrowedStream(file), header);
@@ -93,42 +105,98 @@ public static class Archive
                     finally { CryptographicOperations.ZeroMemory(buffer); }
                 }
                 finally { CryptographicOperations.ZeroMemory(key); }
+                progress?.Report(new("Finalizing", 0, 0));
+                token.ThrowIfCancellationRequested();
                 file.Flush(true);
                 file.Position = 0;
                 ReadArchive(file, password, entries, progress, token);
+                progress?.Report(new("Publishing", 0, 0));
+                if (BindOutput(requested) != final) throw new IOException("Archive destination changed.");
             }
             token.ThrowIfCancellationRequested();
             PublishFile(temp, final);
+            finished = true;
         }
-        catch
+        catch (Exception failure)
         {
-            File.Delete(temp);
+            try
+            {
+                if (identity.HasValue) VerifiedRemoval.DiscardPartial(temp, identity.Value.Stamp);
+                else File.Delete(temp);
+                finished = true;
+            }
+            catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException or Win32Exception)
+            {
+                throw new IOException("The temporary archive could not be removed. Reconnect the original drive and retry cleanup.",
+                    new AggregateException(failure, cleanup));
+            }
             throw;
         }
-        if (!remove) return new(final, []);
+        finally
+        {
+            if (lease != null)
+            {
+                lease.Dispose();
+                if (finished) Recovery.Forget(lease.Name);
+            }
+        }
+        if (!remove) return new(requested, []);
 
         var sources = entries.Where(entry => !entry.Directory).DistinctBy(entry => entry.Source?.Identity).ToArray();
+        progress?.Report(new("CheckingFinal", 0, 0));
         using var pinned = File.Open(final, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var saved = VerifiedRemoval.Capture(pinned.SafeFileHandle);
+        if (identity.HasValue && identity.Value != saved.Identity)
+            throw new IOException("Published archive identity changed. Originals were kept.");
         try
         {
             // Confirm the file at the final path before authorizing any deletion.
-            ReadArchive(pinned, password, entries, progress, token);
+            ReadArchive(pinned, password, entries, progress, token, verificationPhase: "CheckingFinal");
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            return new(final, sources.Select(entry => "Kept (cancelled): " + entry.Path).ToArray());
+            return new(requested, sources.Select(entry => "Kept (cancelled): " + entry.Path).ToArray());
         }
 
-        var reports = new List<string>();
+        // A pinned handle alone can outlive a disconnected destination or a renamed parent.
+        // Recheck the selected path after hashing each source, immediately before deletion.
+        void CheckArchive()
+        {
+            if (BindOutput(requested) != final) throw new IOException(VerifiedRemoval.ArchiveUnavailable);
+            PathRules.NoLinks(final);
+            using var current = File.Open(final, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (VerifiedRemoval.Capture(current.SafeFileHandle) != saved || current.Length != pinned.Length)
+                throw new IOException(VerifiedRemoval.ArchiveUnavailable);
+        }
+
+        var reports = new List<string>(sources.Length);
         foreach (var entry in sources)
         {
+            if (!token.IsCancellationRequested)
+                progress?.Report(new("Removing", reports.Count, sources.Length));
             if (token.IsCancellationRequested) { reports.Add("Kept (cancelled): " + entry.Path); continue; }
-            try { VerifiedRemoval.Delete(entry, token); reports.Add("Deleted: " + entry.Path); }
+            try
+            {
+                VerifiedRemoval.Delete(entry, CheckArchive, token);
+                reports.Add("Deleted: " + entry.Path);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                reports.Add("Kept (cancelled): " + entry.Path);
+            }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception or
-                System.Security.SecurityException or NotSupportedException or OperationCanceledException)
+                System.Security.SecurityException or NotSupportedException)
             { reports.Add("Kept: " + entry.Path + " — " + ex.Message); }
         }
-        return new(final, reports);
+        return new(requested, reports);
+    }
+
+    // Keep local writes bound to the original volume even if Windows reuses its drive letter.
+    private static string BindOutput(string requested)
+    {
+        if (!OperatingSystem.IsWindows() || Path.GetPathRoot(requested) is not { Length: 3 } root ||
+            new DriveInfo(root).DriveType == DriveType.Network) return requested;
+        return RestoreDestination.Resolve(requested);
     }
 
     public static bool Recognizes(string path)
@@ -144,6 +212,7 @@ public static class Archive
 
     internal static void VerifyCore(string archive, ArchivePassword password, IProgress<Status>? progress, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         using var file = File.OpenRead(archive);
         ReadArchive(file, password, null, progress, token);
     }
@@ -166,7 +235,7 @@ public static class Archive
         token.ThrowIfCancellationRequested();
         if (File.Exists(final) || Directory.Exists(final)) throw new IOException("Choose a new recovery folder.");
         using var file = File.OpenRead(archive);
-        var (header, key) = Envelope.Read(file, password);
+        var (header, key) = Envelope.Read(file, password, token);
         try
         {
             token.ThrowIfCancellationRequested();
@@ -175,10 +244,16 @@ public static class Archive
             bool finished = false;
             try
             {
-                ReadPayload(file, file.Length, header, key, stage, null, progress, token);
+                var restored = new List<Entry>();
+                ReadPayload(file, file.Length, header, key, stage, null, progress, token, restored);
+                CryptographicOperations.ZeroMemory(key);
+                CheckRestoredTree(stage, restored, progress, token);
+                progress?.Report(new("Publishing", 0, 0));
                 token.ThrowIfCancellationRequested();
+                if (resolve(requested) != final) throw new RestoreBlockedException(RestoreBlock.Unknown);
                 if (!localStandard) readProtection(final).RequireProtected();
                 else if (!isInternal(final)) throw new RestoreBlockedException(RestoreBlock.Unknown);
+                Recovery.CheckPrivateStage(stage);
                 token.ThrowIfCancellationRequested();
                 Directory.Move(stage, final);
                 finished = true;
@@ -194,7 +269,7 @@ public static class Archive
                 catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException)
                 {
                     throw new IOException(
-                        failure.Message + " Temporary recovery data could not be removed. Use Clean interrupted restores.",
+                        failure.Message + " Temporary recovery data could not be removed. Use Clean interrupted operations.",
                         new AggregateException(failure, cleanup));
                 }
                 throw;
@@ -210,15 +285,18 @@ public static class Archive
     }
 
     internal static void ReadArchive(Stream file, ArchivePassword password, List<Entry>? expected,
-        IProgress<Status>? progress, CancellationToken token, long? streamLength = null)
+        IProgress<Status>? progress, CancellationToken token, long? streamLength = null, string verificationPhase = "Verifying")
     {
-        var (header, key) = Envelope.Read(file, password);
-        try { ReadPayload(file, streamLength ?? file.Length, header, key, null, expected, progress, token); }
+        token.ThrowIfCancellationRequested();
+        var (header, key) = Envelope.Read(file, password, token);
+        try { ReadPayload(file, streamLength ?? file.Length, header, key, null, expected, progress, token,
+            verificationPhase: verificationPhase); }
         finally { CryptographicOperations.ZeroMemory(key); }
     }
 
     static void ReadPayload(Stream file, long streamLength, byte[] header, byte[] key, string? stage, List<Entry>? expected,
-        IProgress<Status>? progress, CancellationToken token)
+        IProgress<Status>? progress, CancellationToken token, List<Entry>? restored = null,
+        string verificationPhase = "Verifying")
     {
         var buffer = new byte[BufferSize];
         try
@@ -249,15 +327,24 @@ public static class Archive
                 if (match != null && (match.Name != name || match.Directory != (kind == Folder))) throw Bad();
                 string? target = stage == null ? null : Path.Combine(stage, name.Replace('/', Path.DirectorySeparatorChar));
                 if (target != null) PathRules.NoLinks(Path.GetDirectoryName(target)!);
-                if (kind == Folder) { if (target != null) Directory.CreateDirectory(target); continue; }
+                if (kind == Folder)
+                {
+                    if (target != null)
+                    {
+                        Directory.CreateDirectory(target);
+                        restored!.Add(new Entry(target, name, true, 0));
+                    }
+                    continue;
+                }
                 long size = reader.ReadInt64();
                 if (size < 0 || size > ArchivePolicy.FormatFileLimit || size > streamLength || (match != null && size != match.Length)) throw Bad();
                 used = checked(used + 8 + size);
                 if (used > ArchivePolicy.MaxPayload) throw Bad();
                 using var output = target == null ? null : new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 1);
                 byte[] hash = Copy(plain, output ?? Stream.Null, size, buffer, token, _ =>
-                    progress?.Report(new(stage == null ? "Verifying" : "Restoring", file.Position, streamLength)));
+                    progress?.Report(new(stage == null ? verificationPhase : "Restoring", file.Position, streamLength)));
                 output?.Flush(true);
+                if (target != null) restored!.Add(new Entry(target, name, false, size) { Digest = hash });
                 if (match != null && !hash.SequenceEqual(match.Digest!)) throw Bad();
             }
             if (known.Count == 0 || (expected != null && known.Count != expected.Count)) throw Bad();
@@ -269,6 +356,50 @@ public static class Archive
                 if (buffer.AsSpan(0, count).ContainsAnyExcept((byte)0)) throw Bad();
             }
             if (plain.ReadByte() != -1) throw Bad();
+            token.ThrowIfCancellationRequested();
+        }
+        finally { CryptographicOperations.ZeroMemory(buffer); }
+    }
+
+    // Reopen flushed files and compare their bytes with the authenticated stream before publication.
+    private static void CheckRestoredTree(string stage, List<Entry> restored, IProgress<Status>? progress,
+        CancellationToken token)
+    {
+        long total = restored.Sum(entry => entry.Length);
+        long done = 0;
+        progress?.Report(new("CheckingRestore", 0, total));
+        token.ThrowIfCancellationRequested();
+        Recovery.CheckPrivateStage(stage);
+        int count = 0;
+        void CountChildren(string parent)
+        {
+            foreach (string child in Directory.EnumerateFileSystemEntries(parent))
+            {
+                token.ThrowIfCancellationRequested();
+                if (++count > restored.Count) throw new IOException("Unexpected file in recovery folder.");
+            }
+        }
+        CountChildren(stage);
+        byte[] buffer = new byte[BufferSize];
+        try
+        {
+            foreach (var entry in restored)
+            {
+                token.ThrowIfCancellationRequested();
+                PathRules.NoLinks(entry.Path);
+                if (entry.Directory)
+                {
+                    CountChildren(entry.Path);
+                    continue;
+                }
+                using var input = new FileStream(entry.Path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1);
+                if (input.Length != entry.Length) throw new IOException("Restored file length changed.");
+                byte[] digest = Copy(input, Stream.Null, entry.Length, buffer, token, n =>
+                    progress?.Report(new("CheckingRestore", done += n, total)));
+                if (!digest.SequenceEqual(entry.Digest!))
+                    throw new IOException("Restored bytes do not match the archive.");
+            }
+            if (count != restored.Count) throw new IOException("Recovery folder contents changed.");
         }
         finally { CryptographicOperations.ZeroMemory(buffer); }
     }

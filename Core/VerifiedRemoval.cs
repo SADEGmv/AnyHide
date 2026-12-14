@@ -7,11 +7,15 @@ using System.Security.Cryptography;
 
 namespace AnyHide.Core;
 
-internal readonly record struct FileIdentity(uint Volume, ulong Index, ulong Creation);
+internal readonly record struct FileIdentity(uint Volume, ulong Index, ulong Creation)
+{
+    internal string Stamp => $"{Volume:X8}{Index:X16}{Creation:X16}";
+}
 internal readonly record struct SourceSnapshot(FileIdentity Identity, ulong LastWrite, FileAttributes Attributes);
 
 internal static class VerifiedRemoval
 {
+    internal const string ArchiveUnavailable = "The verified archive is no longer available at the selected destination.";
     internal const string ExtraStreams = "The file has additional NTFS data streams.";
     internal const string CustomPermissions = "The file has custom access permissions.";
     internal const string ChangedMetadata = "The file's modification time or attributes changed.";
@@ -62,7 +66,17 @@ internal static class VerifiedRemoval
             throw new IOException(CustomPermissions);
     }
 
-    internal static void Delete(Entry entry, CancellationToken token)
+    internal static void DiscardPartial(string path, string stamp)
+    {
+        PathRules.NoLinks(path);
+        using var handle = Open(path, 0x80010000, 0, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
+        if (handle.IsInvalid) throw new Win32Exception();
+        if (Capture(handle).Identity.Stamp != stamp)
+            throw new IOException("Temporary archive identity changed. The file was retained.");
+        MarkForDeletion(handle);
+    }
+
+    internal static void Delete(Entry entry, Action checkArchive, CancellationToken token)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         if (entry.Source is not SourceSnapshot original) throw new IOException("Missing source information.");
@@ -85,6 +99,13 @@ internal static class VerifiedRemoval
         // Recheck streams and permissions after the potentially long read.
         CheckMetadata(source, original);
         token.ThrowIfCancellationRequested();
+        checkArchive();
+        token.ThrowIfCancellationRequested();
+        MarkForDeletion(handle);
+    }
+
+    private static void MarkForDeletion(SafeFileHandle handle)
+    {
         byte remove = 1;
         if (!SetFileInformationByHandle(handle, 4, ref remove, 1)) throw new Win32Exception();
     }

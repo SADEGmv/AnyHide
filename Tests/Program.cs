@@ -1,15 +1,23 @@
 using AnyHide.Core;
 using System.Security.Cryptography;
 
-if (args is ["--interrupt-child", var input, var result])
+if (args is ["--limited-heap"])
 {
-    try { InterruptedRestoreTests.Child(input, result); }
+    try { await KdfProfileTests.LimitedHeap(); }
     catch (Exception ex) { Console.Error.WriteLine(ex); Environment.ExitCode = 1; }
     return;
 }
 
-string root = Path.Combine(Path.GetTempPath(), "anyhide-test-" + Guid.NewGuid().ToString("N"));
-Directory.CreateDirectory(root);
+if (args is ["--interrupt-child", var input, var result, var journalPath, var phase])
+{
+    Recovery.Journal = journalPath;
+    try { InterruptedRestoreTests.Child(input, result, phase); }
+    catch (Exception ex) { Console.Error.WriteLine(ex); Environment.ExitCode = 1; }
+    return;
+}
+
+string root = Directory.CreateTempSubdirectory("anyhide-test-").FullName;
+Recovery.Journal = Path.Combine(root, "journal");
 const string testPhrase = "amber winter paths 42";
 const string removalPhrase = "lime canyon meadow 28";
 int checks = 0;
@@ -29,6 +37,8 @@ string P(string n) => Path.Combine(root,n);
 byte[] Digest(string path) { using var f=File.OpenRead(path); return SHA256.HashData(f); }
 try
 {
+    Check(typeof(Archive).Assembly.GetName().Version == typeof(Inline).Assembly.GetName().Version,
+        "test executable and core use the same project version");
     var source = Directory.CreateDirectory(P("سفر")).FullName;
     Directory.CreateDirectory(Path.Combine(source, "empty"));
     File.WriteAllBytes(Path.Combine(source,"zero"), []);
@@ -165,11 +175,16 @@ try
         }));
         Check(File.ReadAllText(P("changed.txt"))=="revised","keep edited source");
         MetadataTests.Run(root, removalPhrase, Check);
+        RemovalTests.Run(root, removalPhrase, Check);
     }
+    await PublicationTests.Run(root, testPhrase, Check);
     RestoreDestinationTests.Run(root, a, testPhrase, Check);
+    RestoreReadbackTests.Run(root, a, testPhrase, Check);
     PasswordHandlingTests.Run(root, Check);
     KdfProfileTests.Run(root, small, testPhrase, Check);
+    await KdfProfileTests.RunLimitedHeap(Check);
     await InterruptedRestoreTests.Run(root, archive, Check);
+    if (OperatingSystem.IsWindows()) await JournalTests.Run(root, Check);
     await StreamCleanupTests.Run(Check);
     if (args.Contains("--capacity"))
     {

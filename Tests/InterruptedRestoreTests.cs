@@ -1,19 +1,22 @@
 using System.Diagnostics;
-using System.Reflection;
 using AnyHide.Core;
 
 internal static class InterruptedRestoreTests
 {
     internal const string FixturePassword = "دریا پنجره آبی فردا";
 
-    internal static void Child(string archive, string final)
+    internal static void Child(string input, string final, string phase)
     {
-        Archive.Restore(archive, final, FixturePassword, progress: new Inline(_ =>
+        var pause = new Inline(status =>
         {
+            if (status.Phase != phase) return;
             Console.WriteLine("STAGING");
             Console.Out.Flush();
-            Thread.Sleep(TimeSpan.FromSeconds(45));
-        }));
+            Thread.Sleep(TimeSpan.FromSeconds(40));
+            throw new TimeoutException("Test process was never stopped.");
+        });
+        if (phase == "Restoring") Archive.Restore(input, final, FixturePassword, pause);
+        else Archive.Create([input], final, FixturePassword, progress: pause);
     }
 
     internal static async Task Run(string root, string archive, Action<bool, string> check)
@@ -26,15 +29,7 @@ internal static class InterruptedRestoreTests
             Console.WriteLine("SKIP forced-stop integration requires an internal Windows test disk");
             return;
         }
-        var start = new ProcessStartInfo(Environment.ProcessPath!)
-        {
-            UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true
-        };
-        if (Path.GetFileNameWithoutExtension(start.FileName).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
-            start.ArgumentList.Add(Assembly.GetExecutingAssembly().Location);
-        start.ArgumentList.Add("--interrupt-child");
-        start.ArgumentList.Add(archive);
-        start.ArgumentList.Add(final);
+        var start = TestProcess.StartInfo("--interrupt-child", archive, final, Recovery.Journal, "Restoring");
         using var child = Process.Start(start)!;
         string? record = null;
         try

@@ -37,7 +37,9 @@ Use **Change** to choose an installation folder and select the desktop shortcut 
    - Both modes require this protection for USB drives and drives that cannot be confirmed as internal. If Windows denies access to BitLocker status, AnyHide requests administrator permission for a separate process that reads only the selected volume's status. Recovery continues under the original user account. If the check fails or permission is declined, choose another destination or cancel.
 4. **Delete original files after full verification** applies only to the current operation, requires confirmation, and bypasses the Recycle Bin. AnyHide verifies the staged archive against the source names, lengths and file digests before publishing it. When removal is selected, the application verifies the published archive and keeps it open while it checks and removes each eligible source. The result lists deleted and retained files. Directories remain. In separate-output mode each successfully completed archive is independent.
 
-After an interruption, a private staging folder can contain readable partial files. On startup, AnyHide retries cleanup of its own interrupted restores on available volumes. For an older recovery record or a disconnected drive, reconnect the drive and use **Clean interrupted restores**. A crash during encryption may leave an encrypted `.part` file beside the requested destination.
+Restore reads the saved files back and compares their contents before the new folder appears. This adds a read pass. If you cancel before publication, AnyHide attempts to remove the unfinished output. After publication, cancelling source removal keeps the archive and stops further deletions. It cannot undo completed deletions.
+
+An interruption may leave readable data in the private restore folder or an encrypted `.part` file beside the requested archive. On startup, AnyHide retries cleanup of recorded operations on available local volumes. Reconnect a missing drive and use **Clean interrupted operations**. If the record is damaged or the temporary file has been replaced, AnyHide leaves the item alone.
 
 This build reads and writes format v2. Existing v2 archives open with their original password, including passwords shorter than the current creation minimum. Each source file can be up to 20 GB (decimal). The encrypted payload is padded into size ranges. Archives from the earlier test format require their original application.
 
@@ -50,7 +52,7 @@ This build reads and writes format v2. Existing v2 archives open with their orig
 
 ## Build and test
 
-On x64 Windows install the SDK in `global.json`, Python 3 and PowerShell. From the repository root:
+On x64 Windows install the SDK in `global.json`, Python 3 and PowerShell 7.2 or newer. Building the installer also requires the Visual Studio C++ build tools and Windows SDK. Run these commands from the repository root.
 
 ```powershell
 dotnet restore Tests/AnyHide.Tests.csproj --locked-mode
@@ -59,7 +61,7 @@ dotnet run --project Desktop
 ./Installer/build.ps1
 ```
 
-The EXE, MSI and per-file SHA-256 checksums are in `artifacts/0.3.4/`. The script restores the repository-pinned WiX tool and its UI and Burn extensions. The EXE is the normal installation entry point. The MSI is also available for managed deployment. Building requires internet access to restore dependencies the first time. Running the installed app and testing archives requires no network. The large test needs roughly 3.2 GiB free in the system temporary directory.
+The first build writes the EXE, MSI, source ZIP, SHA-256 checksums and `build-manifest.json` to `artifacts/0.3.6/`. Repeat builds use a new directory. Use the EXE for normal installation. The MSI is available for managed deployment. The first dependency restore needs internet access. Running the installed app and testing archives work offline. The large test needs roughly 3.2 GiB free in the temporary directory. Add `--capacity` to test a 100 GB synthetic stream. See [build instructions](docs/BUILD.md) and [verification results](docs/VERIFICATION.md).
 
 For installer integration testing on an isolated Windows machine, run `Installer/smoke.ps1` with the new setup executable and a previous MSI. On an interactive English Windows desktop, `Installer/ui-smoke.ps1 -Setup <setup.exe>` exercises the wizard, including its desktop option and Launch button. Both scripts perform a real installation and uninstall.
 
@@ -73,7 +75,7 @@ See [the threat model](docs/THREAT-MODEL.md) for the assumptions about local acc
 
 The archive protects contents, internal names, file lengths and paths with authenticated encryption. Its external name, approximate overall size and the AnyHide file signature remain visible. A weak password can be guessed offline. Lost passwords have no reset or backdoor.
 
-AnyHide writes plaintext to disk when restoring. Temporary restore folders on Windows use a protected per-user ACL. Destination volumes must support that protection. Encryption and verification stream bytes in memory. OS paging, crash dumps, backups and access by processes with privileges on the running computer are outside the application's guarantees. Local settings store only the language. Crash-recovery records store the path of a random staging directory and hold a lock while a restore is active. Results including filenames are shown in the current window.
+AnyHide writes plaintext to disk when restoring. Temporary restore folders on Windows use a protected per-user ACL. Destination volumes must support that protection. Encryption and verification stream bytes in memory. OS paging, crash dumps, backups and access by processes with privileges on the running computer are outside the application's guarantees. Local settings store only the language. Temporary recovery records include a random staging path, a checksum and, for local encrypted partial files, a file identifier. An active operation holds the record open exclusively. Results including filenames are shown in the current window.
 
 Archives preserve regular file contents, relative names and directories. Keep originals if you need Windows permissions, timestamps, alternate streams, links or filesystem-specific attributes. AnyHide rejects reparse-point inputs. Verified removal requires a single link, stable identity, contents, modification time and attributes. It retains files with explicit or protected access rules, additional streams, Windows encryption, read-only or system flags, and files whose checks cannot complete. Ordinary deletion offers no guarantee of media sanitization.
 

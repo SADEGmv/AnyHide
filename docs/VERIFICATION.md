@@ -1,5 +1,24 @@
 # AnyHide verification
 
+## 0.3.6 Windows x64 development checks, 2026-12-15
+
+The local baseline had 180 passing checks. The expanded default run reached 214 passing checks. The stages overlap. The following results refer to the development binaries before final packaging. The build manifest and final logs accompany the local release separately.
+
+| Test | Result |
+|---|---|
+| Process interruption | Stopped dedicated child processes during encryption, verification, before publication and during restore. Active operations retained their leases. Restart cleanup removed the recorded temporary data when available. |
+| Recovery records | Damaged records, replaced partials, temporarily unavailable destinations and locked operations were retained. Matching records and earlier 0.3.5 records were handled on retry. |
+| Cancellation and removal | Cancelled at six stages including checking the saved archive and before deletion. A failed final read kept the original. Cancellation between deletions retained the remaining file and both files restored from the archive. |
+| Restore readback | Changed bytes, missing output, a changed destination, declined permission and cancellation prevented publication. Competing creates or restores to the same name produced one completed result. |
+| Memory | A child process with a 192 MiB managed heap limit rejected the 256 MiB profile during creation, verification and restore without leaving output. Standard profile operations still worked. |
+| Storage errors | Filled only a disposable 256 MiB NTFS virtual disk. Windows error 112 during encryption with deletion selected kept the original intact. Secure restore on a full disk left no final directory, staging folder or pending record. |
+| BitLocker | On that disk, both policies rejected an unprotected volume without creating files. With real BitLocker protection active, encryption complete and the volume unlocked, secure restore succeeded after freeing space. SHA-256 matched. The test used the elevated core harness. |
+| USB preflight | A real removable drive was queried without writing test data to it. An unprivileged query returned access denied. An elevated query reported an unencrypted drive. Both policies produced zero observed creation events. The physical USB preflight used an absent source to preclude output. |
+| Compatibility | Archives made by 0.3.5 using each KDF profile restored byte-for-byte in 0.3.6. The earlier reader verified archives created with both profiles by 0.3.6. The wire format remains v2. |
+| Interface | 27 WPF checks passed across English and Persian. Standard restore succeeded for an ordinary Windows account on an internal disk. |
+
+This run did not physically unplug a drive or cut power. It did not exercise the installer on the host Windows installation or the interactive desktop elevation sequence end to end. These remain separate acceptance checks. No independent audit is implied.
+
 ## AH-01 through AH-07, local Windows x64 build, 2026-12-14
 
 These results cover the working source and Release binaries. They do not certify an installer or a published release. Both local project copies built with zero warnings and zero errors. The test process and the desktop build used the same SHA-256 digest for `AnyHide.Core.dll`.
