@@ -31,9 +31,17 @@ public static class Archive
 
     public static Result Create(IEnumerable<string> inputs, string destination, string password, bool remove = false,
         IProgress<Status>? progress = null, CancellationToken token = default)
+        => CreateCore(inputs, destination, password, remove, progress, token);
+
+    public static Result Create(IEnumerable<string> inputs, string destination, string password, ArchiveKdfProfile profile,
+        bool remove = false, IProgress<Status>? progress = null, CancellationToken token = default)
+        => CreateCore(inputs, destination, password, remove, progress, token, profile);
+
+    internal static Result CreateCore(IEnumerable<string> inputs, string destination, ArchivePassword password, bool remove,
+        IProgress<Status>? progress, CancellationToken token, ArchiveKdfProfile profile = ArchiveKdfProfile.Standard)
     {
-        if (!ArchivePolicy.AcceptsPassword(password))
-            throw new ArgumentException("Use at least 10 characters including A–Z, a–z, a digit and a symbol.", nameof(password));
+        if (ArchivePolicy.CheckPassword(password) != PasswordVerdict.Accepted)
+            throw new ArgumentException("Choose an uncommon passphrase of at least 15 characters.", nameof(password));
         string final = Path.GetFullPath(destination);
         string parent = Path.GetDirectoryName(final)!;
         PathRules.NoLinks(parent);
@@ -49,7 +57,7 @@ public static class Archive
         {
             using (file)
             {
-                var (header, key) = Envelope.Write(file, password);
+                var (header, key) = Envelope.Write(file, password, profile);
                 try
                 {
                     using var cipher = Aes256GcmHkdf1MB.CreateEncryptStream(key, new BorrowedStream(file), header);
@@ -66,9 +74,10 @@ public static class Archive
                             writer.Write(name.Length); writer.Write(name);
                             if (e.Directory) continue;
                             PathRules.NoLinks(e.Path);
-                            using var source = File.Open(e.Path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                            // Copy already owns a wipeable buffer. Avoid a second plaintext FileStream buffer.
+                            using var source = new FileStream(e.Path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1);
                             if (source.Length != e.Length) throw new IOException("Source changed during encryption.");
-                            if (remove) e.Identity = VerifiedRemoval.Identify(source.SafeFileHandle);
+                            if (remove) e.Source = VerifiedRemoval.Capture(source.SafeFileHandle);
                             writer.Write(e.Length);
                             e.Digest = Copy(source, cipher, e.Length, buffer, token, n =>
                                 progress?.Report(new("Encrypting", done += n, total)));
@@ -98,7 +107,7 @@ public static class Archive
         }
         if (!remove) return new(final, []);
 
-        var sources = entries.Where(entry => !entry.Directory).DistinctBy(entry => entry.Identity).ToArray();
+        var sources = entries.Where(entry => !entry.Directory).DistinctBy(entry => entry.Source?.Identity).ToArray();
         using var pinned = File.Open(final, FileMode.Open, FileAccess.Read, FileShare.Read);
         try
         {
@@ -115,7 +124,8 @@ public static class Archive
         {
             if (token.IsCancellationRequested) { reports.Add("Kept (cancelled): " + entry.Path); continue; }
             try { VerifiedRemoval.Delete(entry, token); reports.Add("Deleted: " + entry.Path); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or OperationCanceledException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception or
+                System.Security.SecurityException or NotSupportedException or OperationCanceledException)
             { reports.Add("Kept: " + entry.Path + " — " + ex.Message); }
         }
         return new(final, reports);
@@ -130,14 +140,30 @@ public static class Archive
     }
 
     public static void Verify(string archive, string password, IProgress<Status>? progress = null, CancellationToken token = default)
+        => VerifyCore(archive, password, progress, token);
+
+    internal static void VerifyCore(string archive, ArchivePassword password, IProgress<Status>? progress, CancellationToken token)
     {
         using var file = File.OpenRead(archive);
         ReadArchive(file, password, null, progress, token);
     }
 
-    public static string Restore(string archive, string destination, string password, IProgress<Status>? progress = null, CancellationToken token = default)
+    public static string Restore(string archive, string destination, string password, IProgress<Status>? progress = null,
+        CancellationToken token = default, RestorePolicy policy = RestorePolicy.Standard)
+        => RestoreCore(archive, destination, password, RestoreDestination.Resolve, RestoreDestination.Read,
+            policy, LocalStorage.IsInternal, progress, token);
+
+    internal static string RestoreCore(string archive, string destination, ArchivePassword password,
+        Func<string, string> resolve, Func<string, VolumeProtection> readProtection,
+        RestorePolicy policy, Func<string, bool> isInternal,
+        IProgress<Status>? progress = null, CancellationToken token = default)
     {
-        string final = Path.GetFullPath(destination);
+        token.ThrowIfCancellationRequested();
+        string requested = Path.GetFullPath(destination);
+        string final = resolve(requested);
+        bool localStandard = policy == RestorePolicy.Standard && isInternal(final);
+        if (!localStandard) readProtection(final).RequireProtected();
+        token.ThrowIfCancellationRequested();
         if (File.Exists(final) || Directory.Exists(final)) throw new IOException("Choose a new recovery folder.");
         using var file = File.OpenRead(archive);
         var (header, key) = Envelope.Read(file, password);
@@ -150,6 +176,9 @@ public static class Archive
             try
             {
                 ReadPayload(file, file.Length, header, key, stage, null, progress, token);
+                token.ThrowIfCancellationRequested();
+                if (!localStandard) readProtection(final).RequireProtected();
+                else if (!isInternal(final)) throw new RestoreBlockedException(RestoreBlock.Unknown);
                 token.ThrowIfCancellationRequested();
                 Directory.Move(stage, final);
                 finished = true;
@@ -177,10 +206,10 @@ public static class Archive
             }
         }
         finally { CryptographicOperations.ZeroMemory(key); }
-        return final;
+        return requested;
     }
 
-    internal static void ReadArchive(Stream file, string password, List<Entry>? expected,
+    internal static void ReadArchive(Stream file, ArchivePassword password, List<Entry>? expected,
         IProgress<Status>? progress, CancellationToken token, long? streamLength = null)
     {
         var (header, key) = Envelope.Read(file, password);
@@ -225,7 +254,7 @@ public static class Archive
                 if (size < 0 || size > ArchivePolicy.FormatFileLimit || size > streamLength || (match != null && size != match.Length)) throw Bad();
                 used = checked(used + 8 + size);
                 if (used > ArchivePolicy.MaxPayload) throw Bad();
-                using var output = target == null ? null : new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                using var output = target == null ? null : new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 1);
                 byte[] hash = Copy(plain, output ?? Stream.Null, size, buffer, token, _ =>
                     progress?.Report(new(stage == null ? "Verifying" : "Restoring", file.Position, streamLength)));
                 output?.Flush(true);

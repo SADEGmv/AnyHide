@@ -8,6 +8,7 @@ public static class Recovery
 {
     static string Journal => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AnyHide", "Recovery");
     const string Prefix = ".anyhide-restore-";
+    const string RecordHeader = "AnyHide recovery 1\n";
 
     internal static (string Path, FileStream Lease) Begin(string parent)
     {
@@ -20,7 +21,7 @@ public static class Recovery
         bool recorded = false;
         try
         {
-            lease.Write(PathRules.Utf8.GetBytes(path));
+            lease.Write(PathRules.Utf8.GetBytes(RecordHeader + path));
             lease.Flush(true);
             recorded = true;
             if (OperatingSystem.IsWindows()) CreateWindows(path);
@@ -51,8 +52,20 @@ public static class Recovery
         acl.AddAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.FullControl,
             InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
         FileSystemAclExtensions.Create(new DirectoryInfo(path), acl);
-        if (!FileSystemAclExtensions.GetAccessControl(new DirectoryInfo(path)).AreAccessRulesProtected)
+        if (!IsPrivateWindows(path, identity.User!))
             throw new IOException("Choose a destination that supports private folder permissions.");
+    }
+
+    [SupportedOSPlatform("windows")]
+    static bool IsPrivateWindows(string path, SecurityIdentifier user)
+    {
+        var acl = FileSystemAclExtensions.GetAccessControl(new DirectoryInfo(path));
+        var rules = acl.GetAccessRules(true, true, typeof(SecurityIdentifier));
+        return acl.AreAccessRulesProtected && rules.Count == 1 &&
+            rules[0] is FileSystemAccessRule rule && rule.IdentityReference.Equals(user) &&
+            rule.AccessControlType == AccessControlType.Allow &&
+            (rule.FileSystemRights & FileSystemRights.FullControl) == FileSystemRights.FullControl &&
+            rule.InheritanceFlags == (InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit);
     }
 
     public static IReadOnlyList<string> Pending()
@@ -63,20 +76,71 @@ public static class Recovery
 
     public static string Clean(string record)
     {
+        CleanRecord(record, automatic: false);
+        return "Temporary recovery data removed.";
+    }
+
+    internal static async Task CleanInterruptedAsync(IEnumerable<string>? records = null)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        IEnumerable<string> pending;
+        try { pending = records ?? Pending(); }
+        catch (Exception ex) when (IsCleanupError(ex)) { return; }
+        // A terminated process can still own file handles briefly. Retry sharing
+        // violations as a batch, and leave genuinely busy journals for later.
+        for (int attempt = 0; ; attempt++)
+        {
+            var busy = new List<string>();
+            foreach (string record in pending)
+            {
+                try { CleanRecord(record, automatic: true); }
+                catch (IOException ex) when ((ex.HResult & 0xffff) is 32 or 33) { busy.Add(record); }
+                catch (Exception ex) when (IsCleanupError(ex)) { /* Keep unavailable records for a later retry. */ }
+            }
+            if (busy.Count == 0 || attempt == 5) return;
+            pending = busy;
+            await Task.Delay(50 << attempt).ConfigureAwait(false);
+        }
+    }
+
+    private static bool IsCleanupError(Exception ex) =>
+        ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Security.SecurityException;
+
+    internal static void CleanRecord(string record, bool automatic)
+    {
         if (!Guid.TryParseExact(Path.GetFileName(record), "N", out _) ||
             Path.GetDirectoryName(Path.GetFullPath(record)) != Journal) throw new IOException("Unknown recovery record.");
         using (var lease = new FileStream(record, FileMode.Open, FileAccess.Read, FileShare.None))
         {
-            if (lease.Length > 32768) throw new IOException("Invalid recovery record.");
+            if (lease.Length > 4 * 32768 + RecordHeader.Length) throw new IOException("Invalid recovery record.");
             using var reader = new StreamReader(lease, PathRules.Utf8);
             string path = reader.ReadToEnd();
+            bool marked = path.StartsWith(RecordHeader, StringComparison.Ordinal);
+            if (marked) path = path[RecordHeader.Length..];
+            // Legacy journals stay available for manual cleanup. Automatic cleanup
+            // only accepts a current journal bound to a local volume GUID.
+            if (automatic && (!marked || !OperatingSystem.IsWindows() ||
+                !RestoreDestination.IsVolumePath(path))) return;
             if (!Path.IsPathFullyQualified(path) || Path.GetFileName(path) != Prefix + Path.GetFileName(record))
                 throw new IOException("Invalid recovery location.");
             // Keep the journal when an external drive or its parent is unavailable.
-            PathRules.NoLinks(Path.GetDirectoryName(path)!);
-            if (Directory.Exists(path)) { PathRules.NoLinks(path); Directory.Delete(path, true); }
+            string parent = Path.GetDirectoryName(path)!;
+            PathRules.NoLinks(parent);
+            FileAttributes? attributes = null;
+            try { attributes = File.GetAttributes(path); }
+            catch (FileNotFoundException) { PathRules.NoLinks(parent); }
+            if (attributes.HasValue)
+            {
+                if ((attributes.Value & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+                    throw new IOException("Invalid recovery directory.");
+                if (automatic && OperatingSystem.IsWindows())
+                {
+                    using var identity = WindowsIdentity.GetCurrent();
+                    if (!IsPrivateWindows(path, identity.User!)) return;
+                }
+                Directory.Delete(path, true);
+            }
         }
         File.Delete(record);
-        return "Temporary recovery data removed.";
     }
 }

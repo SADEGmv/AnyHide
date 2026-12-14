@@ -1,4 +1,39 @@
-# AnyHide 0.3.0 verification
+# AnyHide verification
+
+## AH-01 through AH-07, local Windows x64 build, 2026-12-14
+
+These results cover the working source and Release binaries. They do not certify an installer or a published release. Both local project copies built with zero warnings and zero errors. The test process and the desktop build used the same SHA-256 digest for `AnyHide.Core.dll`.
+
+The Windows test run finished with **181 checks passed** and no skips. To repeat the core checks on an internal Windows test disk, run the following from the repository root with .NET 10.
+
+```powershell
+dotnet restore AnyHide.slnx --locked-mode
+dotnet build AnyHide.slnx --no-restore -c Release
+dotnet run --project Tests --no-build -c Release -- --large --capacity
+```
+
+| Item | Observed behavior |
+|---|---|
+| AH-01 and AH-02 | The stream tests retained references to test-owned plaintext and key buffers. They checked erasure after reads, writes, flushes, authentication failures and synchronous and asynchronous disposal, including injected I/O errors. |
+| AH-03 | The desktop password path supports exact UTF-8 input and matching confirmations. Tests covered supplementary Unicode and compatibility with existing string callers. Erasure of all copies inside the runtime or Windows cannot be verified by these checks. |
+| AH-04 | A real child process was stopped during staging on an internal disk. Cleanup skipped the active operation, removed the abandoned staging directory when retried and allowed a fresh restore. A temporarily unavailable destination kept its record. Rejected destination fixtures triggered zero file or directory creation events. |
+| AH-05 | Creation rejected short, common and repetitive inputs. A multiword Persian passphrase worked. The reader retained support for existing v2 archives with shorter passwords. |
+| AH-06 | Both 64 MiB and 256 MiB profiles passed. Tests covered independent fixtures, unsupported identifiers and profile changes. The 256 MiB option requires an updated reader. |
+| AH-07 | In a mixed NTFS test with removal selected, one permitted file was deleted and five were retained. All six primary file streams restored byte-for-byte. The interface explains that NTFS metadata is outside the archive format. |
+
+The large test compared the SHA-256 digest of an on-disk 1 GiB + 1 byte file before and after restoration. The separate 100,000,000,000-byte capacity test passed an authenticated synthetic stream through a bounded pipe. The input selection limit remains 20,000,000,000 bytes per file.
+
+Separate local checks used the compiled desktop assemblies in memory. All 27 WPF checks passed across English and Persian, including both restore modes, the older-reader warning and the expanded layout at 780 × 940. Shorter windows can still scroll. An independent Python reader authenticated three segments in each of two archives created by the .NET writer. Both yielded the same Persian filename, 2,098,123 original bytes, end marker and expected zero padding.
+
+### Storage and permissions
+
+* With a standard Windows account, local restore produced the expected file. A separate preflight on a physical removable drive returned `AccessDenied` for the BitLocker query in both modes. The test deliberately used a missing synthetic input so no output could be written if the preflight ever failed to run. The file watcher saw zero AnyHide creation events. The destination tests in the core suite used a valid archive and simulated protection states.
+* An earlier desktop integration run verified elevation for the status check, matched restored bytes on a real BitLocker-protected test volume and saw zero creations on an unencrypted USB drive. These observations preceded the final changes. A new UAC request to create a disposable test disk was cancelled before it ran, so the latest build has no fresh successful BitLocker hardware test.
+* The suite injected `ERROR_DISK_FULL` at the stream and operation boundaries, with source removal selected during Windows creation. The original bytes remained, no final or partial archive was produced, and failed restore removed its staging and journal. No disk was physically filled.
+* Two writers targeting the same archive were synchronized during creation. A second pair targeted the same restore folder. Each pair published just one complete result, with no overwrite, merged directories, leftover partial files or abandoned journal. The restored file at a multilingual path of 366 UTF-16 code units matched all 260,747 input bytes.
+* No physical power cut or USB unplug was performed. Unencrypted internal storage in standard restore mode may retain readable staging data until cleanup succeeds. Secure restore requires an unlocked volume with fully active BitLocker protection.
+
+## Historical checks for 0.3.0
 
 On Windows x64 the core suite passed 72 checks including an on-disk 1 GiB + 1 byte SHA-256 round trip. A second run with the capacity check passed 73 checks. The latter framed and encrypted a synthetic 100,000,000,000-byte entry through the v2 envelope and streaming cipher, sent it through a bounded pipe, then authenticated the padded payload and checked its SHA-256 using the archive reader. The test did not create or restore a physical 100 GB file. Run the capacity test with the test executable's `--capacity` switch. A sparse-file selection check accepted exactly 20,000,000,000 bytes and rejected one extra byte directly and inside a folder.
 

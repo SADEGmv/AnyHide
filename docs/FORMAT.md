@@ -4,15 +4,19 @@ The external extension is `.Anyxh`. The unencrypted, fixed-size 84-byte envelope
 
 | Offset | Bytes | Contents |
 |---|---:|---|
-| 0 | 8 | Hex 41 6E 79 58 48 02 01 00 (magic, version, suite, reserved) |
+| 0 | 6 | Hex 41 6E 79 58 48 02 (magic, version) |
+| 6 | 1 | Suite identifier, 01 or 02 |
+| 7 | 1 | Reserved, must be 00 |
 | 8 | 16 | Random Argon2id salt |
 | 24 | 12 | Random AES-GCM wrapping nonce |
 | 36 | 32 | Encrypted file key |
 | 68 | 16 | Wrapping authentication tag |
 
-Encode the password as strict UTF-8 without normalization or a BOM. Argon2id v1.3 derives 32 bytes with 65,536 KiB, three iterations and four lanes. AES-256-GCM wraps an independent random 32-byte file key with the first 36 envelope bytes as associated data. Writers obtain fresh salt, nonce and file key from the OS-backed cryptographic RNG for every archive.
+Encode the exact password as strict UTF-8 without normalization or a BOM. Argon2id v1.3 derives 32 bytes with three iterations and four lanes. Suite 01 uses 65,536 KiB and remains the default. Suite 02 uses 262,144 KiB. Readers accept only these fixed parameters, reject unknown suites and reserved bits before Argon2id allocation, and use the selected suite without fallback. Earlier suite-01-only readers require an update to open suite 02.
 
-The following ciphertext uses the Tink AES256-GCM-HKDF-1MB streaming construction with the file key as input key material and the entire 84-byte envelope as associated data. The implementation uses the third-party TinkStreamingAead NuGet port. Each segment's position and final flag participate in authentication. A full authenticated pass including end-of-stream is required before a restore can be published or source removal can begin.
+AES-256-GCM wraps an independent random 32-byte file key with the first 36 envelope bytes as associated data, including the suite identifier. Writers obtain fresh salt, nonce and file key from the OS-backed cryptographic RNG for every archive.
+
+The following ciphertext uses the Tink AES256-GCM-HKDF-1MB streaming construction with the file key as input key material and the entire 84-byte envelope as associated data. The implementation uses the streaming code adapted from TinkStreamingAead 1.0.1 in Core/ThirdParty, with .NET HKDF and explicitly cleared per-stream plaintext buffers. Each segment's position and final flag participate in authentication. A full authenticated pass including end-of-stream is required before a restore can be published or source removal can begin.
 
 The authenticated plaintext is a sequence of typed entries in parent-before-child order. All integer fields below are little-endian.
 
@@ -28,4 +32,4 @@ The length to round includes all entry headers, path bytes, contents and the end
 
 The verification pass before optional removal compares SHA-256 digests of the decrypted file data to digests computed while reading sources during this operation. These temporary digests are not published in the envelope. Full verify without source files uses authenticated decryption and the same structural checks.
 
-The reader fixture in `Tests/Vectors/valid.Anyxh` has the public test password `fixture`. Running `Tests/vectors.py` with Python cryptography generates it independently of the C# implementation, together with authenticated malformed-path and trailing-data examples.
+The reader fixtures `Tests/Vectors/valid.Anyxh` and `Tests/Vectors/valid-high.Anyxh` cover suites 01 and 02 with the public test password `fixture`. Running `Tests/vectors.py` with Python cryptography generates them independently of the C# implementation, together with authenticated malformed-path and trailing-data examples.
