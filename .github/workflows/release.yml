@@ -63,4 +63,11 @@ jobs:
       - name: Publish tagged release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" out/*.msi out/*.exe out/*-source.zip out/*.sha256 out/build-manifest.json --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+        run: |
+          if existing=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft,tagName,url --jq 'select(.isDraft == false and .tagName == env.GITHUB_REF_NAME) | .url'); then
+            if [ -n "$existing" ]; then
+              printf 'Release already published at %s\n' "$existing"
+              exit 0
+            fi
+          fi
+          gh release create "$GITHUB_REF_NAME" out/*.msi out/*.exe out/*-source.zip out/*.sha256 out/build-manifest.json --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
