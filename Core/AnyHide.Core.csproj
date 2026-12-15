@@ -1,8 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+  <PropertyGroup><TargetFramework>net10.0</TargetFramework><AllowUnsafeBlocks>true</AllowUnsafeBlocks></PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="CommonPasswords.bin" LogicalName="AnyHide.CommonPasswords"/>
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
-    <PackageReference Include="TinkStreamingAead" Version="1.0.1" />
   </ItemGroup>
- <ItemGroup><InternalsVisibleTo Include="AnyHide.Tests"/></ItemGroup>
+ <ItemGroup>
+   <InternalsVisibleTo Include="AnyHide.Tests"/>
+   <InternalsVisibleTo Include="AnyHide"/>
+ </ItemGroup>
 </Project>

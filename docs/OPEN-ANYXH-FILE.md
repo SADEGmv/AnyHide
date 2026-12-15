@@ -6,7 +6,7 @@ An **Anyxh file** is an encrypted archive created by **AnyHide for Windows**, th
 
 ## Restore an .Anyxh file on Windows
 
-1. Download the EXE setup from the [official AnyHide releases](https://github.com/SADEGmv/AnyHide/releases/latest) and install it. See the [installation notes](../README.md#install-and-get-started) for checksums and signing status.
+1. Download the EXE setup from the [official AnyHide releases](https://github.com/SADEGmv/AnyHide/releases/latest) and install it. See the [installation notes](../README.md#install-and-use) for checksums and signing status.
 2. Double-click the archive, or open **AnyHide → Restore** and select the file yourself.
 3. Enter the archive password and choose a destination. Select **Restore**. Look for a new folder named `<archive>-restored` in that destination.
 

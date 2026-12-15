@@ -1,6 +1,9 @@
 using System.Text;
+using System.Buffers;
 
 namespace AnyHide.Core;
+
+internal enum PasswordVerdict { Accepted, TooShort, TooLong, Common, InvalidUnicode }
 
 public static class ArchivePolicy
 {
@@ -8,10 +11,26 @@ public static class ArchivePolicy
     public const long FormatFileLimit = 100_000_000_000L;
     internal const long MaxPayload = (1L << 51); // Below the 32-bit segment counter limit.
 
-    public static bool AcceptsPassword(string value) =>
-        value.Length <= 1024 && value.EnumerateRunes().Count() >= 10 &&
-        value.Any(char.IsAsciiLetterLower) && value.Any(char.IsAsciiLetterUpper) &&
-        value.Any(char.IsAsciiDigit) && value.EnumerateRunes().Any(c => Rune.IsPunctuation(c) || Rune.IsSymbol(c));
+    public static bool AcceptsPassword(string value) => CheckPassword(value) == PasswordVerdict.Accepted;
+
+    internal static PasswordVerdict CheckPassword(ArchivePassword password)
+    {
+        if (password.Length < 15) return PasswordVerdict.TooShort;
+        if (password.Length > 1024) return PasswordVerdict.TooLong;
+        using var chars = password.Open();
+        var value = chars.Value.Trim();
+        int count = 0;
+        var remaining = value;
+        while (!remaining.IsEmpty)
+        {
+            if (Rune.DecodeFromUtf16(remaining, out _, out int used) != OperationStatus.Done)
+                return PasswordVerdict.InvalidUnicode;
+            remaining = remaining[used..];
+            count++;
+        }
+        if (count < 15) return PasswordVerdict.TooShort;
+        return CommonPasswords.IsWeak(value) ? PasswordVerdict.Common : PasswordVerdict.Accepted;
+    }
 
     internal static void CheckInput(long length, string path)
     {
