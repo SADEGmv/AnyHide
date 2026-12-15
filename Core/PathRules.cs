@@ -80,6 +80,6 @@ internal static partial class PathRules
 
 internal sealed record Entry(string Path, string Name, bool Directory, long Length)
 {
-    internal FileIdentity? Identity { get; set; }
+    internal SourceSnapshot? Source { get; set; }
     internal byte[]? Digest { get; set; }
 }

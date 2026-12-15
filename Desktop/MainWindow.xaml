@@ -38,6 +38,7 @@
       <ListBox x:Name="Inputs" MaxHeight="110" MinHeight="45" BorderBrush="#D6E2DF" ScrollViewer.HorizontalScrollBarVisibility="Auto" AllowDrop="True"><ListBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Name}" ToolTip="{Binding PathValue}"/></DataTemplate></ListBox.ItemTemplate></ListBox>
       <TextBlock x:Name="InputError" Foreground="#A42825" TextWrapping="Wrap" Visibility="Collapsed"/>
       <WrapPanel Margin="0,9,0,0"><Button x:Name="PickFiles" Click="AddFiles"/><Button x:Name="PickFolder" Click="AddFolder"/><Button x:Name="ClearList" Click="Clear"/></WrapPanel>
+      <TextBlock x:Name="MetadataHint" FontSize="13" Foreground="#496764" TextWrapping="Wrap" Margin="0,7,0,0"/>
      </StackPanel>
     </Border>
     <Border CornerRadius="7" Background="White" BorderBrush="#A5BBAA" BorderThickness="3,1,1,1" Padding="14" Margin="0,12,0,0">
@@ -50,11 +51,19 @@
     <TextBlock x:Name="PassHint" Margin="0,8,0,0" Foreground="#52686B" TextWrapping="Wrap"/>
      </StackPanel>
     </Border>
+    <StackPanel x:Name="RestoreOptions" Visibility="Collapsed" Margin="2,12,2,2">
+     <WrapPanel>
+      <RadioButton x:Name="StandardRestore" GroupName="restorePolicy" IsChecked="True" Checked="PolicyChanged" VerticalContentAlignment="Center" Margin="0,0,22,0"/>
+      <RadioButton x:Name="SecureRestore" GroupName="restorePolicy" Checked="PolicyChanged" VerticalContentAlignment="Center"/>
+     </WrapPanel>
+     <TextBlock x:Name="PolicyHint" Margin="0,6,0,0" Foreground="#52686B" TextWrapping="Wrap"/>
+    </StackPanel>
     <Grid x:Name="LowerPanels">
      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
      <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
     <Expander Grid.ColumnSpan="2" x:Name="CreateOptions" Margin="0,11,0,0"><StackPanel Margin="16,2,0,2">
      <CheckBox x:Name="Separate"/><CheckBox x:Name="KeepName" IsChecked="True"/>
+     <CheckBox x:Name="HighMemory"><TextBlock x:Name="HighMemoryLabel" TextWrapping="Wrap"/></CheckBox>
      <CheckBox x:Name="RemoveOriginals" Foreground="#8A352C"/>
     </StackPanel></Expander>
     <Border Grid.Row="1" Grid.ColumnSpan="2" x:Name="DetailCard" Margin="0,9,0,0" Padding="10,7" Background="White" BorderBrush="#CDDAD7" BorderThickness="1" CornerRadius="7">
